@@ -1,0 +1,25 @@
+﻿# Build folders
+/build/
+/build-debug/
+/build-release/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/Makefile
+
+# IDE
+/.idea/
+/.vscode/
+
+# Qt Creator
+/*.pro.user
+/*.qbs.user
+/*.creator
+/*.creator.user
+/*.creator.user.*
+
+# Binaries
+*.exe
+*.dll
+*.pdb

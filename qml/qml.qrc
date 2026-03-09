@@ -1,0 +1,7 @@
+﻿<RCC>
+  <qresource prefix="/qml">
+    <file>AppShell.qml</file>
+    <file>CameraStart.qml</file>
+    <file>Main.qml</file>
+  </qresource>
+</RCC>
