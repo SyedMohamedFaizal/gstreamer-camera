@@ -1,17 +1,50 @@
 #include "StreamBackend.h"
 
-#include <QCameraDevice>
 #include <QDateTime>
 #include <QDir>
-#include <QMediaDevices>
+#include <QFileInfo>
 #include <QStandardPaths>
+#include <QTimer>
+
+namespace {
+
+constexpr int kStreamPort = 500;
+const QString kDefaultViewUrl = QStringLiteral("tcp://127.0.0.1:500");
+
+QString firstExistingPath(const QStringList& candidates)
+{
+    for (const QString& candidate : candidates) {
+        if (!candidate.isEmpty() && QFileInfo::exists(candidate)) {
+            return QDir::toNativeSeparators(candidate);
+        }
+    }
+
+    return {};
+}
+
+} // namespace
 
 StreamBackend::StreamBackend(QObject* parent)
     : QObject(parent),
-      streamUrl_("Local camera"),
-      statusText_("Checking camera...")
+      streamUrl_(qEnvironmentVariable("VIKRA_VIEW_URL", kDefaultViewUrl)),
+      statusText_("Opening software...")
 {
-    refreshCameraInfo();
+    connect(&publisherProcess_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError) {
+        if (requestedRunning_) {
+            setStatus(false, QString("Could not start GStreamer sender on port %1").arg(kStreamPort));
+        }
+    });
+
+    connect(&publisherProcess_, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+        if (requestedRunning_) {
+            setStatus(false, QString("GStreamer sender stopped on port %1").arg(kStreamPort));
+        }
+    });
+}
+
+StreamBackend::~StreamBackend()
+{
+    stopPublisher();
 }
 
 QString StreamBackend::streamUrl() const
@@ -44,36 +77,6 @@ bool StreamBackend::requestedRunning() const
     return requestedRunning_;
 }
 
-bool StreamBackend::cameraAvailable() const
-{
-    return cameraAvailable_;
-}
-
-QString StreamBackend::activeCameraName() const
-{
-    return activeCameraName_;
-}
-
-QString StreamBackend::gstCommand() const
-{
-    return gstCommand_;
-}
-
-void StreamBackend::setGstCommand(const QString& cmd)
-{
-    if (gstCommand_ == cmd) {
-        return;
-    }
-
-    gstCommand_ = cmd;
-    emit gstCommandChanged();
-}
-
-int StreamBackend::restartToken() const
-{
-    return restartToken_;
-}
-
 void StreamBackend::startFeed()
 {
     if (!requestedRunning_) {
@@ -81,9 +84,16 @@ void StreamBackend::startFeed()
         emit requestedRunningChanged();
     }
 
-    refreshCameraInfo();
-    setStatus(false, cameraAvailable_ ? "Starting camera..." : "No camera detected");
-    emit startRequested();
+    startPublisher();
+
+    QTimer::singleShot(1800, this, [this] {
+        if (!requestedRunning_) {
+            return;
+        }
+
+        setStatus(false, QString("Connecting viewer to %1").arg(streamUrl_));
+        emit playRequested(streamUrl_);
+    });
 }
 
 void StreamBackend::stopFeed()
@@ -93,14 +103,15 @@ void StreamBackend::stopFeed()
         emit requestedRunningChanged();
     }
 
-    setStatus(false, cameraAvailable_ ? "Camera stopped" : "No camera detected");
     emit stopRequested();
+    stopPublisher();
+    setStatus(false, "Software stopped");
 }
 
 void StreamBackend::reportPlaybackState(bool playing, const QString& details)
 {
     const QString nextText = details.trimmed().isEmpty()
-        ? (playing ? QStringLiteral("Camera live") : QStringLiteral("Camera offline"))
+        ? (playing ? QStringLiteral("Live feed online") : QStringLiteral("Waiting for live feed"))
         : details.trimmed();
 
     setStatus(playing, nextText);
@@ -138,35 +149,92 @@ void StreamBackend::setStatus(bool isOnline, const QString& text)
     }
 }
 
-void StreamBackend::refreshCameraInfo()
+void StreamBackend::startPublisher()
 {
-    const QList<QCameraDevice> devices = QMediaDevices::videoInputs();
-    const bool nextAvailable = !devices.isEmpty();
-    const QString nextName = nextAvailable
-        ? QMediaDevices::defaultVideoInput().description()
-        : QStringLiteral("No camera found");
-    const QString nextStreamLabel = nextAvailable
-        ? nextName
-        : QStringLiteral("No camera");
-
-    if (cameraAvailable_ != nextAvailable) {
-        cameraAvailable_ = nextAvailable;
-        emit cameraAvailableChanged();
+    const QString program = gstLaunchPath();
+    if (program.isEmpty()) {
+        requestedRunning_ = false;
+        emit requestedRunningChanged();
+        setStatus(false, "gst-launch-1.0.exe not found");
+        return;
     }
 
-    if (activeCameraName_ != nextName) {
-        activeCameraName_ = nextName;
-        emit activeCameraNameChanged();
+    if (publisherProcess_.state() != QProcess::NotRunning) {
+        setStatus(false, QString("GStreamer sender already running on port %1").arg(kStreamPort));
+        return;
     }
 
-    if (streamUrl_ != nextStreamLabel) {
-        streamUrl_ = nextStreamLabel;
-        emit streamUrlChanged();
+    const QStringList arguments {
+        "mfvideosrc",
+        "!",
+        "queue",
+        "leaky=downstream",
+        "max-size-buffers=2",
+        "!",
+        "video/x-raw,framerate=30/1,width=640,height=480",
+        "!",
+        "videoconvert",
+        "!",
+        "queue",
+        "leaky=downstream",
+        "max-size-buffers=2",
+        "!",
+        "x264enc",
+        "tune=zerolatency",
+        "speed-preset=ultrafast",
+        "bitrate=1800",
+        "key-int-max=30",
+        "bframes=0",
+        "!",
+        "h264parse",
+        "config-interval=-1",
+        "!",
+        "mpegtsmux",
+        "alignment=7",
+        "!",
+        "tcpserversink",
+        "host=0.0.0.0",
+        QString("port=%1").arg(kStreamPort),
+        "sync=false",
+        "sync-method=latest-keyframe",
+        "recover-policy=keyframe"
+    };
+
+    publisherProcess_.setProgram(program);
+    publisherProcess_.setArguments(arguments);
+    publisherProcess_.setWorkingDirectory(QFileInfo(program).absolutePath());
+    publisherProcess_.setProcessChannelMode(QProcess::MergedChannels);
+    publisherProcess_.start();
+
+    if (!publisherProcess_.waitForStarted(3000)) {
+        requestedRunning_ = false;
+        emit requestedRunningChanged();
+        setStatus(false, QString("Failed to start GStreamer sender on port %1").arg(kStreamPort));
+        return;
     }
 
-    if (!requestedRunning_ && !online_) {
-        setStatus(false, nextAvailable ? "Camera ready" : "No camera detected");
-    } else if (requestedRunning_ && !nextAvailable) {
-        setStatus(false, "No camera detected");
+    setStatus(false, QString("GStreamer camera sender started on port %1").arg(kStreamPort));
+}
+
+void StreamBackend::stopPublisher()
+{
+    if (publisherProcess_.state() != QProcess::NotRunning) {
+        publisherProcess_.terminate();
+        if (!publisherProcess_.waitForFinished(2000)) {
+            publisherProcess_.kill();
+            publisherProcess_.waitForFinished(1000);
+        }
     }
+}
+
+QString StreamBackend::gstLaunchPath() const
+{
+    const QString envPath = qEnvironmentVariable("VIKRA_GST_LAUNCH_PATH");
+    const QString gstRoot = qEnvironmentVariable("GSTREAMER_1_0_ROOT_MSVC_X86_64");
+
+    return firstExistingPath({
+        envPath,
+        gstRoot.isEmpty() ? QString() : QDir(gstRoot).filePath("bin/gst-launch-1.0.exe"),
+        "C:/gstreamer/1.0/msvc_x86_64/bin/gst-launch-1.0.exe"
+    });
 }

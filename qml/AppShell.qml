@@ -11,46 +11,41 @@ ApplicationWindow {
     minimumWidth: 1280
     minimumHeight: 720
     visibility: Window.Maximized
-    title: "Vikra Deep Cam Light"
+    title: "Vikra Deep Cam"
     color: "#020910"
 
     property bool autoStartCamera: false
     property string streamTs: tsString()
-
-    MediaDevices {
-        id: mediaDevices
-    }
+    property int retryCount: 0
+    property int maxRetries: 12
 
     QtObject {
         id: fallbackBackend
 
-        readonly property string activeCameraName: mediaDevices.defaultVideoInput.description || "No camera found"
-        readonly property bool cameraAvailable: mediaDevices.videoInputs.length > 0
-
-        property string streamUrl: activeCameraName
-        property string statusText: cameraAvailable ? "Camera ready" : "No camera detected"
+        property string streamUrl: "tcp://127.0.0.1:500"
+        property string statusText: "Software streams webcam to GStreamer TCP port 500 automatically"
         property bool online: false
         property bool requestedRunning: false
 
-        signal startRequested()
+        signal playRequested(string url)
         signal stopRequested()
 
         function startFeed() {
             requestedRunning = true
-            statusText = cameraAvailable ? "Starting camera..." : "No camera detected"
-            startRequested()
+            statusText = "Connecting viewer to " + streamUrl
+            playRequested(streamUrl)
         }
 
         function stopFeed() {
             requestedRunning = false
             online = false
-            statusText = cameraAvailable ? "Camera stopped" : "No camera detected"
+            statusText = "Stream stopped"
             stopRequested()
         }
 
         function reportPlaybackState(playing, details) {
             online = playing
-            statusText = details && details.length > 0 ? details : (playing ? "Camera live" : "Camera stopped")
+            statusText = details && details.length > 0 ? details : (playing ? "GStreamer port 500 stream live" : "Waiting for GStreamer port 500 stream")
         }
 
         function nextSnapshotPath() {
@@ -80,11 +75,94 @@ ApplicationWindow {
         return y + "-" + m + "-" + day + " " + hh + ":" + mm + ":" + ss + "." + ms
     }
 
+    function startViewerPlayback(primaryUrl) {
+        root.retryCount = 0
+        root.backend.streamUrl = primaryUrl
+        root.playCurrentSource()
+    }
+
+    function playCurrentSource() {
+        retryTimer.stop()
+        connectTimer.stop()
+        player.stop()
+        player.source = ""
+        player.source = root.backend.streamUrl
+        player.play()
+        connectTimer.restart()
+    }
+
+    function retryViewer(reason) {
+        retryTimer.stop()
+        connectTimer.stop()
+
+        if (!root.backend.requestedRunning) {
+            return
+        }
+
+        if (root.retryCount < root.maxRetries) {
+            root.retryCount += 1
+            root.backend.reportPlaybackState(false, "Receiving video from port 500... (" + root.retryCount + "/" + root.maxRetries + ")")
+            retryTimer.restart()
+            return
+        }
+
+        root.backend.reportPlaybackState(false, reason && reason.length > 0 ? reason : "Viewer could not receive video from port 500")
+    }
+
     Timer {
         interval: 80
         repeat: true
         running: true
         onTriggered: root.streamTs = root.tsString()
+    }
+
+    Timer {
+        id: connectTimer
+        interval: 6000
+        repeat: false
+        onTriggered: {
+            if (!root.backend.online && root.backend.requestedRunning) {
+                root.retryViewer("Timed out while waiting for video on port 500")
+            }
+        }
+    }
+
+    Timer {
+        id: retryTimer
+        interval: 1000
+        repeat: false
+        onTriggered: {
+            if (!root.backend.online && root.backend.requestedRunning) {
+                root.playCurrentSource()
+            }
+        }
+    }
+
+    MediaPlayer {
+        id: player
+        videoOutput: videoOutput
+
+        onPlaybackStateChanged: {
+            if (playbackState === MediaPlayer.PlayingState) {
+                connectTimer.stop()
+                retryTimer.stop()
+                root.backend.reportPlaybackState(true, "GStreamer port 500 stream live")
+            } else if (playbackState === MediaPlayer.StoppedState && root.backend.requestedRunning && !root.backend.online) {
+                root.backend.reportPlaybackState(false, "Waiting for video from port 500...")
+            }
+        }
+
+        onMediaStatusChanged: {
+            if (mediaStatus === MediaPlayer.LoadingMedia || mediaStatus === MediaPlayer.BufferingMedia) {
+                root.backend.reportPlaybackState(false, "Buffering video from port 500...")
+            } else if (mediaStatus === MediaPlayer.InvalidMedia && root.backend.requestedRunning) {
+                root.retryViewer("Invalid stream received from port 500")
+            }
+        }
+
+        onErrorOccurred: function(error, errorString) {
+            root.retryViewer(errorString || "Player error")
+        }
     }
 
     Rectangle {
@@ -146,7 +224,7 @@ ApplicationWindow {
                                 }
 
                                 Text {
-                                    text: "UNDERWATER INSPECTION SYSTEM - DESKTOP CAMERA"
+                                    text: "GSTREAMER CAMERA TO TCP PORT 500 TO APP VIEWER"
                                     color: "#4f7c9d"
                                     font.pixelSize: 11
                                     font.letterSpacing: 2
@@ -263,6 +341,9 @@ ApplicationWindow {
                                     color: "#5c88a8"
                                     font.pixelSize: 14
                                     font.letterSpacing: 1
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    width: parent.width - 32
                                 }
                             }
 
@@ -270,7 +351,7 @@ ApplicationWindow {
                                 Layout.fillWidth: true
 
                                 Text {
-                                    text: "LOCAL CAMERA - " + root.backend.activeCameraName
+                                    text: "VIEW URL - " + player.source
                                     color: "#5c88a8"
                                     font.pixelSize: 11
                                     font.letterSpacing: 1
@@ -311,7 +392,7 @@ ApplicationWindow {
                                     spacing: 8
 
                                     Text {
-                                        text: "RECORDING"
+                                        text: "STREAM CONTROL"
                                         color: "#09d4ff"
                                         font.pixelSize: 11
                                         font.bold: true
@@ -361,7 +442,7 @@ ApplicationWindow {
                                     ComboBox {
                                         id: delayCombo
                                         Layout.fillWidth: true
-                                        model: ["Instant", "3 sec", "5 sec"]
+                                        model: ["Instant", "3 sec", "5 sec", "10 sec"]
                                     }
 
                                     Button {
@@ -372,6 +453,10 @@ ApplicationWindow {
                                             let ms = 0
                                             if (delayCombo.currentIndex === 1) ms = 3000
                                             if (delayCombo.currentIndex === 2) ms = 5000
+                                            if (delayCombo.currentIndex === 3) ms = 10000
+                                            if (ms > 0) {
+                                                root.backend.reportPlaybackState(root.backend.online, "Snapshot capture in " + Math.round(ms / 1000) + " seconds")
+                                            }
                                             snapTimer.interval = ms
                                             snapTimer.restart()
                                         }
@@ -410,7 +495,7 @@ ApplicationWindow {
                                     }
 
                                     Text {
-                                        text: root.backend.cameraAvailable ? "BACKEND CONTROL -> QML CAMERA PREVIEW" : "NO CAMERA DEVICE AVAILABLE"
+                                        text: "SOFTWARE MANAGES GSTREAMER CAMERA SEND + PORT 500 RECEIVE + LOW-LATENCY VIEWER"
                                         color: "#5c88a8"
                                         font.pixelSize: 10
                                         wrapMode: Text.Wrap
@@ -439,6 +524,7 @@ ApplicationWindow {
                     Repeater {
                         model: ["SYSTEM", "POWER", "ENVIRONMENT", "COMMS"]
                         delegate: Rectangle {
+                            id: telemetryCell
                             required property int index
                             required property string modelData
 
@@ -454,7 +540,7 @@ ApplicationWindow {
                                 spacing: 6
 
                                 Text {
-                                    text: modelData
+                                    text: telemetryCell.modelData
                                     color: "#08d3ff"
                                     font.pixelSize: 11
                                     font.bold: true
@@ -484,43 +570,23 @@ ApplicationWindow {
         id: snapTimer
         repeat: false
         onTriggered: videoFrame.grabToImage(function(result) {
-            result.saveToFile(root.backend.nextSnapshotPath())
+            const filePath = root.backend.nextSnapshotPath()
+            const ok = result.saveToFile(filePath)
+            root.backend.reportPlaybackState(root.backend.online, ok ? "Snapshot saved" : "Snapshot failed")
         })
-    }
-
-    CaptureSession {
-        camera: Camera {
-            id: cam
-            cameraDevice: mediaDevices.defaultVideoInput
-
-            onActiveChanged: {
-                if (active) {
-                    root.backend.reportPlaybackState(true, "Camera live")
-                } else if (root.backend.requestedRunning && root.backend.cameraAvailable) {
-                    root.backend.reportPlaybackState(false, "Waiting for camera...")
-                } else if (!root.backend.cameraAvailable) {
-                    root.backend.reportPlaybackState(false, "No camera detected")
-                } else {
-                    root.backend.reportPlaybackState(false, "Camera stopped")
-                }
-            }
-
-            onErrorOccurred: function(error, errorString) {
-                root.backend.reportPlaybackState(false, errorString || "Camera error")
-            }
-        }
-        videoOutput: videoOutput
     }
 
     Connections {
         target: root.backend
 
-        function onStartRequested() {
-            cam.start()
+        function onPlayRequested(url) {
+            root.startViewerPlayback(url)
         }
 
         function onStopRequested() {
-            cam.stop()
+            connectTimer.stop()
+            retryTimer.stop()
+            player.stop()
         }
     }
 

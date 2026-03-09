@@ -1,33 +1,81 @@
-﻿# Vikra Deep Cam Desktop (Qt + QML)
+# Vikra Deep Cam Desktop (Qt + QML + GStreamer Flow)
 
-Frontend is in QML. Backend is C++ (`StreamBackend`) and pushes play/stop stream commands to frontend `MediaPlayer`.
+The desktop UI is a Qt/QML RTSP viewer. Your laptop camera is published into an RTSP stream by GStreamer, and the UI connects to that stream.
 
-## Architecture
-- Backend (`src/StreamBackend.cpp`) controls stream URL, reconnect, optional GStreamer publisher process.
-- Frontend (`qml/Main.qml`) renders layout and displays live video in `VideoOutput`.
-- Transport: RTSP on localhost.
+## Flow
 
-Default stream URL:
+When the compiled software starts, it is now intended to:
+
+1. Start `MediaMTX` automatically.
+2. Start the GStreamer webcam publisher automatically.
+3. Connect the UI viewer to `http://127.0.0.1:8888/cam/index.m3u8` automatically.
+
+The helper scripts remain in the repo for manual testing and troubleshooting.
+
+Default publish URL:
+
 - `rtsp://127.0.0.1:8554/cam`
 
+Default viewer URL:
+
+- `http://127.0.0.1:8888/cam/index.m3u8`
+
 ## Build
+
 ```powershell
 C:\Qt\Tools\CMake_64\bin\cmake.exe -S . -B build\Desktop_Qt_6_10_1_MinGW_64_bit-Debug
 C:\Qt\Tools\CMake_64\bin\cmake.exe --build build\Desktop_Qt_6_10_1_MinGW_64_bit-Debug --parallel
 ```
 
-## Run (backend -> frontend flow)
-```powershell
-# 1) Start RTSP server
-Start-Process -FilePath ".\tools\mediamtx\mediamtx.exe" -WorkingDirectory ".\tools\mediamtx"
+## Run From CMD
 
-# 2) Start webcam publisher
-Start-Process -FilePath "C:\gstreamer\1.0\msvc_x86_64\bin\gst-launch-1.0.exe" -ArgumentList \
-  "mfvideosrc","!","video/x-raw,framerate=30/1,width=640,height=480","!","videoconvert","!","x264enc","tune=zerolatency","speed-preset=ultrafast","bitrate=1500","key-int-max=30","!","rtspclientsink","location=rtsp://127.0.0.1:8554/cam"
+Terminal 1:
 
-# 3) Start app
-$env:VIKRA_RTSP_URL='rtsp://127.0.0.1:8554/cam'
-.\build\Desktop_Qt_6_10_1_MinGW_64_bit-Debug\VikraDeepCamDesktop.exe
+```cmd
+cd /d "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+start-mediamtx.cmd
 ```
 
-Inside app: click `REC`.
+Terminal 2:
+
+```cmd
+cd /d "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+start-gstreamer-publisher.cmd
+```
+
+Terminal 3:
+
+```cmd
+cd /d "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+start-camera-ui.cmd
+```
+
+## Run From PowerShell
+
+Terminal 1:
+
+```powershell
+cd "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+.\start-mediamtx.ps1
+```
+
+Terminal 2:
+
+```powershell
+cd "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+.\start-gstreamer-publisher.ps1
+```
+
+Terminal 3:
+
+```powershell
+cd "C:\Users\Faiza\OneDrive\Documents\Vikra deep cam"
+.\start-camera-ui.ps1
+```
+
+## Notes
+
+- `Main.qml` now auto-starts the software flow for the compiled app.
+- `run-ui.cmd` and `run-ui.ps1` are still useful for QML-only viewer checks.
+- `start-camera-ui.cmd` and `start-camera-ui.ps1` are still useful for manual RTSP viewer checks.
+- If you need custom paths, set `VIKRA_MEDIAMTX_PATH`, `VIKRA_GST_LAUNCH_PATH`, `VIKRA_PUBLISH_RTSP_URL`, or `VIKRA_VIEW_URL` before launching the compiled app.

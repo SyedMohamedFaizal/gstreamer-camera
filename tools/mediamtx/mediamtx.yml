@@ -1,2 +1,5 @@
+rtspTransports: [tcp]
+hlsVariant: mpegts
+
 paths:
   cam:

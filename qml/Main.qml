@@ -1,5 +1,5 @@
 import QtQuick
 
 AppShell {
-    autoStartCamera: false
+    autoStartCamera: true
 }
